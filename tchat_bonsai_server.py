@@ -56,6 +56,7 @@ CONFIG_DEFAULTS = {
     "model": "",
     "temperature": 0.8,
     "max_tokens": 8192,
+    "ctx_size": 65536,
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
     "transcribe_model": "small",
     "transcribe_language": "fr",
@@ -67,6 +68,18 @@ CONFIG_DEFAULTS = {
     "web_enabled": False,
     "language": "fr",
 }
+
+CTX_CHOICES = (16384, 32768, 65536)
+
+
+def _nearest_ctx(value):
+    """The panel offers 64k / 32k / 16k; anything else snaps to the closest one."""
+    try:
+        value = int(float(value))
+    except (TypeError, ValueError):
+        return CONFIG_DEFAULTS["ctx_size"]
+    return min(CTX_CHOICES, key=lambda choice: (abs(choice - value), -choice))
+
 
 _WHISPER_MODELS = {}
 _WHISPER_LOCK = threading.Lock()
@@ -87,6 +100,7 @@ def load_config():
         for key in CONFIG_DEFAULTS:
             if key in saved:
                 config[key] = saved[key]
+    config["ctx_size"] = _nearest_ctx(config.get("ctx_size"))
     if str(config["system_prompt"]).strip() == LEGACY_SYSTEM_PROMPT.strip():
         config["system_prompt"] = DEFAULT_SYSTEM_PROMPT
     return config
@@ -103,6 +117,9 @@ def save_config(patch):
                 config[key] = max(-70, min(-15, int(round(float(value)))))
             except (TypeError, ValueError):
                 config[key] = CONFIG_DEFAULTS[key]
+            continue
+        if key == "ctx_size":
+            config[key] = _nearest_ctx(value)
             continue
         if isinstance(default, bool):
             config[key] = bool(value)
@@ -890,9 +907,13 @@ def _start_process(path, config):
         flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
         )
+    # The launcher reads the context from here, so the panel's 64k / 32k / 16k choice
+    # reaches llama-server without editing the .bat.
+    env = dict(os.environ)
+    env["TCHAT_BONSAI_CTX"] = str(_nearest_ctx(config.get("ctx_size")))
     try:
         process = subprocess.Popen(
-            [path], cwd=os.path.dirname(path) or None, creationflags=flags, close_fds=True
+            [path], cwd=os.path.dirname(path) or None, env=env, creationflags=flags, close_fds=True
         )
     except OSError as exc:
         raise web.HTTPInternalServerError(

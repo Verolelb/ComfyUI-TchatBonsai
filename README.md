@@ -14,6 +14,7 @@ Un tchat façon Bonsai directement dans ComfyUI : il parle à n'importe quel ser
 - [Le panneau](#le-panneau)
 - [Audio et détection de silence](#audio-et-détection-de-silence)
 - [Compteur de tokens](#compteur-de-tokens)
+- [Contexte et mémoire](#contexte-et-mémoire)
 - [Déchargement du modèle](#déchargement-du-modèle)
 - [Réglages](#réglages)
 - [Node et workflow](#node-et-workflow)
@@ -102,6 +103,20 @@ Le bouton `▶` lance `launcher/Start_Tchat_Bonsai.bat`, qui démarre `llama-ser
 
 Le bouton `↻` relit **tout** le dossier : chaque `.gguf` devient une section du `.ini` (nom court, préfixe commun retiré, `-mtp` affiché `(MTP)`), le fichier `mmproj` devient la ligne `mmproj` du modèle, l'ancien `.ini` est gardé en `.bak`, puis le serveur lancé par `▶` est arrêté et relancé pour que la nouvelle liste apparaisse dans le panneau.
 
+### Contexte et mémoire
+
+`llama-server` fige son contexte au démarrage : le réglage ⚙ **Contexte du serveur** (64k / 32k / 16k) est enregistré dans `tchat_bonsai/config.json`, passé au `.bat` par la variable d'environnement `TCHAT_BONSAI_CTX`, et appliqué au démarrage suivant (`▶`, ou ⏏ puis ▶ si le serveur tourne déjà). Lancé à la main, le `.bat` prend `65536`.
+
+Mesures sur une RTX 5060 Ti 16 Go, cache KV en `q8_0`, avec les modèles Bonsai 27B (MTP) :
+
+| Contexte | Cache KV | PTQ1_0 (5,3 Gio de poids) | PQ2_0 (6,4 Gio) |
+|---|---|---|---|
+| 16 384 (16k) | 693 Mio | ~6,6 Gio | ~7,7 Gio |
+| 32 768 (32k) | 1237 Mio | ~7,2 Gio | ~8,3 Gio |
+| 65 536 (64k) | 2325 Mio | ~8,2 Gio | ~9,3 Gio |
+
+Le lanceur est réglé pour cohabiter avec ComfyUI : `-ctk/-ctv q8_0` divise le cache KV par deux (c'est ce qui rend 64k possible), `--no-mmproj-offload` laisse le projecteur vision en RAM système — seule l'analyse d'images passe par le CPU, le texte garde sa vitesse — et `-ngl 99` garde le modèle entièrement sur le GPU. Sur une carte plus petite, choisis 16k ou 32k dans ⚙. Pour un modèle plus gros que ceux-ci, retire `-ngl 99` et ajoute `-fit on --fit-target 1664` : llama.cpp choisit lui-même le nombre de couches en GPU en gardant la marge libre.
+
 ## Le panneau
 
 | Élément | Rôle |
@@ -179,6 +194,7 @@ Le bouton ⚙ du panneau permet de modifier :
 | Prompt système | prompt Tchat Bonsai | jusqu'à **128 000 caractères** |
 | Température | `0.8` | créativité du modèle |
 | Tokens maximum par réponse | `8192` | longueur maximale d'une réponse, de 256 à 32768 |
+| Contexte du serveur | `65536` (64k) | 64k / 32k / 16k ; appliqué au prochain démarrage du serveur |
 | Lancer automatiquement le workflow après la réponse | activé | enchaîne le Run après le streaming |
 | Envoi automatique de la transcription après le micro | activé | envoie le texte dicté sans clic |
 | Arrêter l'enregistrement après 2 s de silence | désactivé | coupe le micro tout seul |

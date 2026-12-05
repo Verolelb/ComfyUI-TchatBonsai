@@ -104,6 +104,10 @@ const I18N = {
     settingsSaved: "Réglages enregistrés",
     maxTokens: "Tokens maximum par réponse",
     maxTokensHint: "La réponse est coupée à cette longueur : augmente si le texte est tronqué.",
+    ctxSize: "Contexte du serveur",
+    ctxSizeHint:
+      "64k = plus de texte dans la conversation, 16k = plus de VRAM libre pour ComfyUI. Appliqué au prochain démarrage du serveur (▶).",
+    ctxRestartNeeded: "Contexte enregistré : applique-le avec ⏏ puis ▶.",
     resend: "↻ Renvoyer",
     resendHint: "Rejouer cette demande à l'identique",
     repeatRun: "🔁 Répéter",
@@ -278,6 +282,10 @@ const I18N = {
     settingsSaved: "Settings saved",
     maxTokens: "Maximum tokens per answer",
     maxTokensHint: "The answer is cut at that length: raise it when the text is truncated.",
+    ctxSize: "Server context",
+    ctxSizeHint:
+      "64k = more text in the conversation, 16k = more free VRAM for ComfyUI. Applied the next time the server starts (▶).",
+    ctxRestartNeeded: "Context saved: apply it with ⏏ then ▶.",
     resend: "↻ Resend",
     resendHint: "Send this exact request again",
     repeatRun: "🔁 Repeat run",
@@ -555,6 +563,15 @@ function buildPanel() {
         <input id="tchat_bonsai-cfg-maxtok" type="number" min="256" max="32768" step="256">
         <span class="tchat_bonsai-cfg-hint" data-i18n="maxTokensHint">La réponse est coupée à cette longueur.</span>
       </label>
+      <label>
+        <span data-i18n="ctxSize">Contexte du serveur</span>
+        <select id="tchat_bonsai-cfg-ctx">
+          <option value="65536">64k · 65 536 tokens</option>
+          <option value="32768">32k · 32 768 tokens</option>
+          <option value="16384">16k · 16 384 tokens</option>
+        </select>
+        <span class="tchat_bonsai-cfg-hint" data-i18n="ctxSizeHint">Appliqué au prochain démarrage du serveur.</span>
+      </label>
       <label class="tchat_bonsai-check">
         <input id="tchat_bonsai-cfg-autorun" type="checkbox">
         <span data-i18n="autoRun">Lancer automatiquement le workflow après la réponse</span>
@@ -630,6 +647,7 @@ function collectElements() {
     send: byId("tchat_bonsai-send"),
     uiLanguage: byId("tchat_bonsai-cfg-ui-lang"),
     preset: byId("tchat_bonsai-cfg-preset"),
+    ctx: byId("tchat_bonsai-cfg-ctx"),
   };
 }
 
@@ -927,6 +945,13 @@ async function saveConfig(patch) {
 }
 
 const DEFAULT_MAX_TOKENS = 8192;
+const DEFAULT_CTX_SIZE = 65536;
+const CTX_CHOICES = [65536, 32768, 16384];
+
+function ctxSizeValue() {
+  const value = Number(state.config?.ctx_size);
+  return CTX_CHOICES.includes(value) ? value : DEFAULT_CTX_SIZE;
+}
 
 function maxTokensValue() {
   const value = Number(state.config?.max_tokens);
@@ -943,6 +968,7 @@ function fillSettings() {
   document.getElementById("tchat_bonsai-cfg-system").value = state.config.system_prompt || "";
   document.getElementById("tchat_bonsai-cfg-temp").value = state.config.temperature;
   document.getElementById("tchat_bonsai-cfg-maxtok").value = maxTokensValue();
+  document.getElementById("tchat_bonsai-cfg-ctx").value = String(ctxSizeValue());
   document.getElementById("tchat_bonsai-cfg-autorun").checked = state.config.auto_run !== false;
   document.getElementById("tchat_bonsai-cfg-autoaudio").checked = state.config.auto_send_audio !== false;
   document.getElementById("tchat_bonsai-cfg-autostop").checked = state.config.auto_stop_silence === true;
@@ -1110,6 +1136,7 @@ async function saveSettings() {
     toast("warning", t("settingsNotLoaded"));
     return;
   }
+  const previousCtx = Number(state.config.ctx_size);
   const patch = {
     language: document.getElementById("tchat_bonsai-cfg-ui-lang").value,
     base_url: document.getElementById("tchat_bonsai-cfg-url").value.trim(),
@@ -1118,6 +1145,7 @@ async function saveSettings() {
     system_prompt: document.getElementById("tchat_bonsai-cfg-system").value,
     temperature: Number(document.getElementById("tchat_bonsai-cfg-temp").value),
     max_tokens: Math.max(256, Math.min(32768, Math.round(Number(document.getElementById("tchat_bonsai-cfg-maxtok").value) || DEFAULT_MAX_TOKENS))),
+    ctx_size: Number(document.getElementById("tchat_bonsai-cfg-ctx").value),
     auto_run: document.getElementById("tchat_bonsai-cfg-autorun").checked,
     auto_send_audio: document.getElementById("tchat_bonsai-cfg-autoaudio").checked,
     auto_stop_silence: document.getElementById("tchat_bonsai-cfg-autostop").checked,
@@ -1139,6 +1167,7 @@ async function saveSettings() {
     } else {
       toast("success", t("settingsSaved"));
     }
+    if (Number(patch.ctx_size) !== previousCtx) toast("warning", t("ctxRestartNeeded"));
   }
 }
 

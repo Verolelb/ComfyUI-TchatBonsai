@@ -14,6 +14,7 @@ A Bonsai-style chat right inside ComfyUI: it talks to any local OpenAI-compatibl
 - [The panel](#the-panel)
 - [Audio and silence detection](#audio-and-silence-detection)
 - [Token counter](#token-counter)
+- [Context and memory](#context-and-memory)
 - [Unloading the model](#unloading-the-model)
 - [Settings](#settings)
 - [Node and workflow](#node-and-workflow)
@@ -102,6 +103,20 @@ The `▶` button starts `launcher/Start_Tchat_Bonsai.bat`, which runs `llama-ser
 
 The `↻` button reads the **whole** folder: every `.gguf` becomes one section of the `.ini` (short name, shared prefix removed, `-mtp` shown as `(MTP)`), the `mmproj` file becomes the model's `mmproj` line, the previous `.ini` is kept as `.bak`, then the server started by `▶` is stopped and started again so that the new list shows up in the panel.
 
+### Context and memory
+
+`llama-server` fixes its context when it starts: the ⚙ **Server context** setting (64k / 32k / 16k) is stored in `tchat_bonsai/config.json`, handed to the `.bat` through the `TCHAT_BONSAI_CTX` environment variable, and applied the next time the server starts (`▶`, or ⏏ then ▶ when it is already running). Started by hand, the `.bat` uses `65536`.
+
+Measured on a 16 GB RTX 5060 Ti, `q8_0` KV cache, with the 27B Bonsai (MTP) models:
+
+| Context | KV cache | PTQ1_0 (5.3 GiB of weights) | PQ2_0 (6.4 GiB) |
+|---|---|---|---|
+| 16,384 (16k) | 693 MiB | ~6.6 GiB | ~7.7 GiB |
+| 32,768 (32k) | 1237 MiB | ~7.2 GiB | ~8.3 GiB |
+| 65,536 (64k) | 2325 MiB | ~8.2 GiB | ~9.3 GiB |
+
+The launcher is tuned to share the card with ComfyUI: `-ctk/-ctv q8_0` halves the KV cache (that is what makes 64k affordable), `--no-mmproj-offload` keeps the vision projector in system RAM — only image analysis runs on the CPU, text keeps its speed — and `-ngl 99` keeps the whole model on the GPU. On a smaller card, pick 16k or 32k in ⚙. For a model bigger than these, drop `-ngl 99` and add `-fit on --fit-target 1664`: llama.cpp then chooses the number of GPU layers itself while keeping the margin free.
+
 ## The panel
 
 | Control | Purpose |
@@ -179,6 +194,7 @@ The ⚙ button in the panel lets you change:
 | System prompt | Tchat Bonsai prompt | up to **128,000 characters** |
 | Temperature | `0.8` | model creativity |
 | Maximum tokens per answer | `8192` | longest answer allowed, from 256 to 32768 |
+| Server context | `65536` (64k) | 64k / 32k / 16k; applied the next time the server starts |
 | Run the workflow automatically after the answer | on | queues the Run after streaming |
 | Automatic sending of the audio transcription after the microphone | on | sends the dictated text without a click |
 | Stop recording after 2 s of silence | off | stops the microphone on its own |
