@@ -1,0 +1,19 @@
+[project]
+name = "tchat-bonsai"
+version = "1.0.0"
+description = "Tchat Bonsai: a chat panel inside ComfyUI that starts its own Bonsai llama.cpp server, picks one of the Bonsai models and turns the request into a workflow prompt."
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dynamic = ["dependencies"]
+classifiers = ["Operating System :: OS Independent"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[project.urls]
+Repository = "https://github.com/Verolelb/ComfyUI-TchatBonsai"
+"Bug Tracker" = "https://github.com/Verolelb/ComfyUI-TchatBonsai/issues"
+
+[tool.comfy]
+PublisherId = "verolelb"
+DisplayName = "Tchat Bonsai"
