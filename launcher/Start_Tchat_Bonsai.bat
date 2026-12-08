@@ -1,9 +1,10 @@
 @echo off
 title Serveur LLM - Tchat Bonsai - mode routeur
 
-rem Change BIN_DIR if llama.cpp lives somewhere else.
-set "BIN_DIR=C:\llama-prism-b12128-d7b2896-bin-win-cuda-13.3-x64"
+rem llama.cpp is bundled in launcher\llama-prism (portable). Change BIN_DIR if
+rem it lives somewhere else.
 set "HERE=%~dp0"
+set "BIN_DIR=%HERE%llama-prism"
 set "PRESET=%HERE%tchat_bonsai.ini"
 
 cd /d "%BIN_DIR%"
@@ -11,6 +12,13 @@ cd /d "%BIN_DIR%"
 rem Context size: the panel's "Contexte du serveur" setting (64k / 32k / 16k) is
 rem handed over here as TCHAT_BONSAI_CTX; 65536 when the .bat is started alone.
 if not defined TCHAT_BONSAI_CTX set "TCHAT_BONSAI_CTX=65536"
+
+rem Vision projector: the "Projecteur vision" checkbox in Settings hands 1
+rem (projector in system RAM, --no-mmproj-offload) or 0 (projector on the GPU,
+rem faster images) over here; 1 when the .bat is started alone.
+if not defined TCHAT_BONSAI_MMPROJ_OFFLOAD set "TCHAT_BONSAI_MMPROJ_OFFLOAD=1"
+set "MMPROJ_OFFLOAD="
+if not "%TCHAT_BONSAI_MMPROJ_OFFLOAD%"=="0" set "MMPROJ_OFFLOAD=--no-mmproj-offload"
 
 rem Router mode: the models are declared in tchat_bonsai.ini and loaded on
 rem demand, which is what lets the chat unload one (button) and load it again
@@ -35,11 +43,11 @@ rem -ctk/-ctv q8_0 halve the KV cache (2197 -> 1237 MiB at 32k) for a negligible
 rem quality loss, and they are what makes 65536 affordable: at f16 the same
 rem 64k would take ~4.2 GiB of KV and neither model would fit any more.
 rem
-rem --no-mmproj-offload keeps the 0.6 GiB vision projector in system RAM
-rem (64 GB here): only image analysis runs on the CPU, text chat and generation
-rem keep the same speed, and the 0.6 GiB goes to the context instead. Remove
-rem that line to put the projector back on the GPU (57344 then keeps the same
-rem margin).
+rem Vision projector: --no-mmproj-offload keeps the 0.6 GiB projector in system
+rem RAM (64 GB here), which is what makes 65536 affordable next to ComfyUI, but
+rem every image is then analysed by the CPU: attaching a picture gets slower.
+rem Unchecked in Settings, the projector goes back on the GPU and images are fast
+rem again -- keep -c at 32768 or below for that (64k plus it is ~8.8 GiB).
 rem
 rem Optional, to share the card without unloading by hand: add
 rem   --sleep-idle-seconds 600
@@ -63,7 +71,7 @@ rem moves layers to system RAM (64 GB here) instead of failing with an OOM.
   --batch-size 512 ^
   -np 1 ^
   --flash-attn on ^
-  --no-mmproj-offload ^
+  %MMPROJ_OFFLOAD% ^
   --spec-type draft-mtp ^
   --spec-draft-n-min 0 ^
   --spec-draft-n-max 3 ^
