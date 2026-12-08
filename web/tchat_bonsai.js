@@ -24,6 +24,13 @@ const I18N = {
     placeholderBusy: "Tchat Bonsai répond…",
     micTitle: "Entrée audio (Voxtral/Whisper local)",
     attachTitle: "Joindre une image",
+    removeBg: "Sans fond",
+    removeBgTitle: "Supprimer le fond des images ajoutées (BiRefNet)",
+    removeBgBusy: "Suppression du fond…",
+    removeBgFailed: "Suppression du fond impossible : {0}",
+    resize: "Réduire",
+    resizeTitle:
+      "Réduire les images ajoutées à la taille indiquée en mégapixels (avant l'envoi et le détourage)",
     docTitle: "Joindre un document (PDF, TXT, MD…)",
     webOnTitle: "Recherche Internet activée — cliquer pour désactiver",
     webOffTitle: "Recherche Internet désactivée — cliquer pour activer",
@@ -108,6 +115,10 @@ const I18N = {
     ctxSizeHint:
       "64k = plus de texte dans la conversation, 16k = plus de VRAM libre pour ComfyUI. Appliqué au prochain démarrage du serveur (▶).",
     ctxRestartNeeded: "Contexte enregistré : applique-le avec ⏏ puis ▶.",
+    mmprojCpu: "Garder le projecteur vision en RAM système",
+    mmprojCpuHint:
+      "Coché : 0,6 Gio de VRAM libérés, mais chaque image est analysée par le CPU (plus lent). Décoché : projecteur sur le GPU, images plus rapides. Appliqué au prochain démarrage du serveur (▶).",
+    mmprojRestartNeeded: "Projecteur vision enregistré : applique-le avec ⏏ puis ▶.",
     resend: "↻ Renvoyer",
     resendHint: "Rejouer cette demande à l'identique",
     repeatRun: "🔁 Répéter",
@@ -202,6 +213,13 @@ const I18N = {
     placeholderBusy: "Tchat Bonsai is answering…",
     micTitle: "Audio input (local Whisper)",
     attachTitle: "Attach an image",
+    removeBg: "No BG",
+    removeBgTitle: "Remove the background of added images (BiRefNet)",
+    removeBgBusy: "Removing the background…",
+    removeBgFailed: "Could not remove the background: {0}",
+    resize: "Shrink",
+    resizeTitle:
+      "Shrink added images to the given size in megapixels (before sending and background removal)",
     docTitle: "Attach a document (PDF, TXT, MD…)",
     webOnTitle: "Web search enabled — click to disable",
     webOffTitle: "Web search disabled — click to enable",
@@ -286,6 +304,10 @@ const I18N = {
     ctxSizeHint:
       "64k = more text in the conversation, 16k = more free VRAM for ComfyUI. Applied the next time the server starts (▶).",
     ctxRestartNeeded: "Context saved: apply it with ⏏ then ▶.",
+    mmprojCpu: "Keep the vision projector in system RAM",
+    mmprojCpuHint:
+      "Checked: 0.6 GiB of VRAM freed, but every image is analysed by the CPU (slower). Unchecked: projector on the GPU, faster images. Applied the next time the server starts (▶).",
+    mmprojRestartNeeded: "Vision projector saved: apply it with ⏏ then ▶.",
     resend: "↻ Resend",
     resendHint: "Send this exact request again",
     repeatRun: "🔁 Repeat run",
@@ -398,6 +420,7 @@ const state = {
   models: [],
   messages: [],
   attachments: [],
+  stripped: new Set(),
   documents: [],
   busy: false,
   abort: null,
@@ -500,6 +523,16 @@ function buildPanel() {
       <div class="tchat_bonsai-tools">
         <button type="button" class="tchat_bonsai-icon-btn" id="tchat_bonsai-mic" data-i18n-title="micTitle">🎙</button>
         <button type="button" class="tchat_bonsai-icon-btn" id="tchat_bonsai-attach" data-i18n-title="attachTitle">🖼</button>
+        <label class="tchat_bonsai-bg-opt" data-i18n-title="removeBgTitle">
+          <input type="checkbox" id="tchat_bonsai-remove-bg">
+          <span data-i18n="removeBg">Sans fond</span>
+        </label>
+        <label class="tchat_bonsai-bg-opt" data-i18n-title="resizeTitle">
+          <input type="checkbox" id="tchat_bonsai-resize">
+          <span data-i18n="resize">Réduire</span>
+          <input type="number" class="tchat_bonsai-mp-input" id="tchat_bonsai-resize-mp" min="0.1" max="4" step="0.1" value="0.8" inputmode="decimal">
+          <span class="tchat_bonsai-mp-unit">MP</span>
+        </label>
         <button type="button" class="tchat_bonsai-icon-btn" id="tchat_bonsai-doc" data-i18n-title="docTitle">＋</button>
         <button type="button" class="tchat_bonsai-icon-btn" id="tchat_bonsai-web" data-i18n-title="webOffTitle" aria-pressed="false">🌐</button>
         <input type="file" id="tchat_bonsai-file" accept="image/*" multiple hidden>
@@ -573,6 +606,11 @@ function buildPanel() {
         <span class="tchat_bonsai-cfg-hint" data-i18n="ctxSizeHint">Appliqué au prochain démarrage du serveur.</span>
       </label>
       <label class="tchat_bonsai-check">
+        <input id="tchat_bonsai-cfg-mmproj" type="checkbox">
+        <span data-i18n="mmprojCpu">Garder le projecteur vision en RAM système</span>
+      </label>
+      <div class="tchat_bonsai-cfg-hint" data-i18n="mmprojCpuHint">Coché : images analysées par le CPU.</div>
+      <label class="tchat_bonsai-check">
         <input id="tchat_bonsai-cfg-autorun" type="checkbox">
         <span data-i18n="autoRun">Lancer automatiquement le workflow après la réponse</span>
       </label>
@@ -643,11 +681,15 @@ function collectElements() {
     meterFill: byId("tchat_bonsai-meter-fill"),
     meterMark: byId("tchat_bonsai-meter-mark"),
     file: byId("tchat_bonsai-file"),
+    removeBg: byId("tchat_bonsai-remove-bg"),
+    resize: byId("tchat_bonsai-resize"),
+    resizeMp: byId("tchat_bonsai-resize-mp"),
     docFile: byId("tchat_bonsai-doc-file"),
     send: byId("tchat_bonsai-send"),
     uiLanguage: byId("tchat_bonsai-cfg-ui-lang"),
     preset: byId("tchat_bonsai-cfg-preset"),
     ctx: byId("tchat_bonsai-cfg-ctx"),
+    mmproj: byId("tchat_bonsai-cfg-mmproj"),
   };
 }
 
@@ -813,6 +855,19 @@ function bindEvents() {
     addImageFiles(els.file.files);
     els.file.value = "";
   });
+  els.removeBg?.addEventListener("change", () => {
+    if (els.removeBg.checked) void stripPendingBackgrounds();
+  });
+  els.resize?.addEventListener("change", () => {
+    void shrinkAttachments();
+  });
+  els.resizeMp?.addEventListener("change", () => {
+    const value = Number(els.resizeMp.value);
+    els.resizeMp.value = String(
+      Number.isFinite(value) && value > 0 ? Math.min(4, Math.max(0.1, value)) : 0.8,
+    );
+    void shrinkAttachments();
+  });
   document.getElementById("tchat_bonsai-doc").addEventListener("click", () => els.docFile.click());
   els.docFile.addEventListener("change", () => {
     addDocumentFiles(els.docFile.files);
@@ -969,6 +1024,7 @@ function fillSettings() {
   document.getElementById("tchat_bonsai-cfg-temp").value = state.config.temperature;
   document.getElementById("tchat_bonsai-cfg-maxtok").value = maxTokensValue();
   document.getElementById("tchat_bonsai-cfg-ctx").value = String(ctxSizeValue());
+  document.getElementById("tchat_bonsai-cfg-mmproj").checked = state.config.mmproj_offload !== false;
   document.getElementById("tchat_bonsai-cfg-autorun").checked = state.config.auto_run !== false;
   document.getElementById("tchat_bonsai-cfg-autoaudio").checked = state.config.auto_send_audio !== false;
   document.getElementById("tchat_bonsai-cfg-autostop").checked = state.config.auto_stop_silence === true;
@@ -1137,6 +1193,7 @@ async function saveSettings() {
     return;
   }
   const previousCtx = Number(state.config.ctx_size);
+  const previousMmproj = state.config.mmproj_offload !== false;
   const patch = {
     language: document.getElementById("tchat_bonsai-cfg-ui-lang").value,
     base_url: document.getElementById("tchat_bonsai-cfg-url").value.trim(),
@@ -1146,6 +1203,7 @@ async function saveSettings() {
     temperature: Number(document.getElementById("tchat_bonsai-cfg-temp").value),
     max_tokens: Math.max(256, Math.min(32768, Math.round(Number(document.getElementById("tchat_bonsai-cfg-maxtok").value) || DEFAULT_MAX_TOKENS))),
     ctx_size: Number(document.getElementById("tchat_bonsai-cfg-ctx").value),
+    mmproj_offload: document.getElementById("tchat_bonsai-cfg-mmproj").checked,
     auto_run: document.getElementById("tchat_bonsai-cfg-autorun").checked,
     auto_send_audio: document.getElementById("tchat_bonsai-cfg-autoaudio").checked,
     auto_stop_silence: document.getElementById("tchat_bonsai-cfg-autostop").checked,
@@ -1168,6 +1226,7 @@ async function saveSettings() {
       toast("success", t("settingsSaved"));
     }
     if (Number(patch.ctx_size) !== previousCtx) toast("warning", t("ctxRestartNeeded"));
+    else if (patch.mmproj_offload !== previousMmproj) toast("warning", t("mmprojRestartNeeded"));
   }
 }
 
@@ -1343,6 +1402,7 @@ function newConversation() {
   stopStreaming();
   state.messages = [];
   state.attachments = [];
+  state.stripped.clear();
   state.documents = [];
   state.repeat = null;
   state.tokens = { prompt: 0, completion: 0, requests: 0, estimated: false };
@@ -1759,6 +1819,9 @@ async function sendMessage() {
   const text = state.els.input.value.trim();
   if (!text && !state.attachments.length && !state.documents.length) return;
 
+  // The picture may have been added before the box was ticked: cut it out now.
+  await stripPendingBackgrounds();
+
   state.messages.push({
     role: "user",
     content: text,
@@ -1766,6 +1829,7 @@ async function sendMessage() {
     documents: state.documents.slice(),
   });
   state.attachments = [];
+  state.stripped.clear();
   state.documents = [];
   state.els.input.value = "";
   autoGrowInput();
@@ -2097,17 +2161,32 @@ async function runPrompt(rawText) {
 
 async function addImageFiles(fileList) {
   const files = [...(fileList || [])].filter((file) => file.type.startsWith("image/"));
+  const stripBackground = Boolean(state.els?.removeBg?.checked);
+  let processed = false;
   for (const file of files) {
     if (state.attachments.length >= MAX_IMAGES) {
       toast("warning", t("maxImages", MAX_IMAGES));
       break;
     }
     try {
-      state.attachments.push(await fileToDataUrl(file));
+      let dataUrl = await fileToDataUrl(file);
+      const megapixels = megapixelTarget();
+      if (megapixels) dataUrl = await resizeToMegapixels(dataUrl, megapixels);
+      if (stripBackground) {
+        processed = true;
+        try {
+          dataUrl = await removeImageBackground(dataUrl);
+          state.stripped.add(dataUrl);
+        } catch (error) {
+          toast("error", t("removeBgFailed", error.message || error));
+        }
+      }
+      state.attachments.push(dataUrl);
     } catch (error) {
       toast("error", t("imageUnreadable", error.message || error));
     }
   }
+  if (processed) updateTargetLabel();
   renderAttachments();
 }
 
@@ -2197,6 +2276,102 @@ function fileToDataUrl(file) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+function megapixelTarget() {
+  if (!state.els?.resize?.checked) return 0;
+  const value = Number(state.els?.resizeMp?.value);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(4, Math.max(0.1, value));
+}
+
+function resizeToMegapixels(dataUrl, megapixels) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const budget = megapixels * 1000000;
+      const area = Math.max(1, img.width * img.height);
+      if (area <= budget) {
+        resolve(dataUrl);
+        return;
+      }
+      const scale = Math.sqrt(budget / area);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const context = canvas.getContext("2d");
+      // A cut-out picture is transparent around the subject: flatten it on white,
+      // otherwise the JPEG below would turn that area black.
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.9));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+// Shrink the pending attachments to the megapixel budget, unless they already fit.
+async function shrinkAttachments() {
+  const megapixels = megapixelTarget();
+  if (!megapixels || !state.attachments.length) return;
+  let changed = false;
+  for (let index = 0; index < state.attachments.length; index += 1) {
+    const image = state.attachments[index];
+    const smaller = await resizeToMegapixels(image, megapixels);
+    if (smaller === image) continue;
+    state.attachments[index] = smaller;
+    if (state.stripped.delete(image)) state.stripped.add(smaller);
+    changed = true;
+  }
+  if (changed) {
+    renderAttachments();
+    updateTargetLabel();
+  }
+}
+
+async function removeImageBackground(dataUrl) {
+  setStatus(t("removeBgBusy"));
+  const response = await api.fetchApi("/tchat_bonsai/remove_background", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data: dataUrl, megapixels: megapixelTarget() }),
+  });
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch {
+    /* empty body */
+  }
+  if (!response.ok || !payload.image) {
+    throw new Error(payload.error || response.statusText);
+  }
+  return payload.image;
+}
+
+// Cut out every attachment that has no background yet, for pictures added before the box was ticked.
+async function stripPendingBackgrounds() {
+  if (!state.els?.removeBg?.checked || !state.attachments.length) return;
+  await shrinkAttachments();
+  let changed = false;
+  for (let index = 0; index < state.attachments.length; index += 1) {
+    const image = state.attachments[index];
+    if (state.stripped.has(image)) continue;
+    try {
+      const cut = await removeImageBackground(image);
+      state.attachments[index] = cut;
+      state.stripped.add(cut);
+      changed = true;
+    } catch (error) {
+      toast("error", t("removeBgFailed", error.message || error));
+    }
+  }
+  if (changed) {
+    renderAttachments();
+    updateTargetLabel();
+  }
+  setStatus("");
 }
 
 function silenceThresholdDb() {

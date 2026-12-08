@@ -353,8 +353,45 @@
 .tchat_bonsai-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+.tchat_bonsai-bg-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tchat_bonsai-fg);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tchat_bonsai-bg-opt input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--tchat_bonsai-accent-strong);
+}
+
+.tchat_bonsai-bg-opt input.tchat_bonsai-mp-input {
+  width: 46px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--tchat_bonsai-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tchat_bonsai-fg);
+  font-size: 11px;
+  text-align: center;
+}
+
+.tchat_bonsai-mp-unit {
+  font-size: 10px;
+  opacity: 0.65;
 }
 
 .tchat_bonsai-spacer {

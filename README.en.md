@@ -12,6 +12,7 @@ A Bonsai-style chat right inside ComfyUI: it talks to any local OpenAI-compatibl
 - [Quick start](#quick-start)
 - [Bonsai server](#bonsai-server)
 - [The panel](#the-panel)
+- [Images: background and size](#images-background-and-size)
 - [Audio and silence detection](#audio-and-silence-detection)
 - [Token counter](#token-counter)
 - [Context and memory](#context-and-memory)
@@ -29,6 +30,7 @@ A Bonsai-style chat right inside ComfyUI: it talks to any local OpenAI-compatibl
 - French or English interface, switchable in ⚙ (panel and node).
 - Streaming answers, collapsible reasoning, model picker in the panel.
 - Vision input: 🖼 button, `Ctrl+V` paste or drag and drop, up to 6 images per message, resized to 1280 px on the long side.
+- **No BG** and **Shrink**, under the input: cut-out of added images with ComfyUI's BiRefNet before sending, and resizing to a megapixel budget (0.5 / 0.8 / 1…) to lighten the upload and the VRAM peak.
 - Documents: ＋ button to attach **PDF**, **DOCX** or text files (TXT, MD, CSV, JSON…), sent to the model as context.
 - Audio input: 🎙 button, microphone recording and local transcription (faster-whisper), with automatic sending of the transcription.
 - Automatic stop of the recording after 2 seconds of silence, with a **microphone level meter** and an **adjustable silence threshold**.
@@ -105,7 +107,7 @@ The `↻` button reads the **whole** folder: every `.gguf` becomes one section o
 
 ### Context and memory
 
-`llama-server` fixes its context when it starts: the ⚙ **Server context** setting (64k / 32k / 16k) is stored in `tchat_bonsai/config.json`, handed to the `.bat` through the `TCHAT_BONSAI_CTX` environment variable, and applied the next time the server starts (`▶`, or ⏏ then ▶ when it is already running). Started by hand, the `.bat` uses `65536`.
+`llama-server` fixes its context when it starts: the ⚙ **Server context** setting (64k / 32k / 16k) is stored in `tchat_bonsai/config.json`, handed to the `.bat` through the `TCHAT_BONSAI_CTX` environment variable, and applied the next time the server starts (`▶`, or ⏏ then ▶ when it is already running). Started by hand, the `.bat` uses `65536` and keeps the vision projector in system RAM (`TCHAT_BONSAI_MMPROJ_OFFLOAD=1`).
 
 Measured on a 16 GB RTX 5060 Ti, `q8_0` KV cache, with the 27B Bonsai (MTP) models:
 
@@ -115,7 +117,7 @@ Measured on a 16 GB RTX 5060 Ti, `q8_0` KV cache, with the 27B Bonsai (MTP) mode
 | 32,768 (32k) | 1237 MiB | ~7.2 GiB | ~8.3 GiB |
 | 65,536 (64k) | 2325 MiB | ~8.2 GiB | ~9.3 GiB |
 
-The launcher is tuned to share the card with ComfyUI: `-ctk/-ctv q8_0` halves the KV cache (that is what makes 64k affordable), `--no-mmproj-offload` keeps the vision projector in system RAM — only image analysis runs on the CPU, text keeps its speed — and `-ngl 99` keeps the whole model on the GPU. On a smaller card, pick 16k or 32k in ⚙. For a model bigger than these, drop `-ngl 99` and add `-fit on --fit-target 1664`: llama.cpp then chooses the number of GPU layers itself while keeping the margin free.
+The launcher is tuned to share the card with ComfyUI: `-ctk/-ctv q8_0` halves the KV cache (that is what makes 64k affordable) and `-ngl 99` keeps the whole model on the GPU. The vision projector (0.6 GiB) is set in ⚙, **Keep the vision projector in system RAM**: checked, `--no-mmproj-offload` leaves it in system RAM and every image is analysed by the CPU — slower when you send one — but the 0.6 GiB goes to the context; unchecked, it goes back on the GPU and images are fast again, best kept for 32k or less. On a smaller card, pick 16k or 32k in ⚙. For a model bigger than these, drop `-ngl 99` and add `-fit on --fit-target 1664`: llama.cpp then chooses the number of GPU layers itself while keeping the margin free.
 
 ## The panel
 
@@ -136,6 +138,23 @@ The launcher is tuned to share the card with ComfyUI: `-ctk/-ctv q8_0` halves th
 | `Send` | sends the message to the model |
 
 Any reasoning appears in a collapsible block above the answer, and every answer has a `Copy` button. Under each of your own messages, `✎ Edit` loads the request back into the input — the message and everything after it are removed, so you can fix it and send again — and `↻ Resend` replays the request exactly, images and documents included. The `⧉ Copy` button next to `✎ Edit` copies the entire request — text, images and documents — so pasting it back with `Ctrl+V` restores it unchanged, and pasting it into another app gives you the text plus the document contents. The `🔁 Repeat run` button turns the request into a loop: every time a ComfyUI run finishes, the request goes back into the chat as if you had just typed it, the model's answer is sent to the workflow straight away, and so on; `⏹ Stop`, a failed run, an interrupted run or an empty answer end the repetition.
+
+## Images: background and size
+
+Two checkboxes, under the input bar, apply to added images (🖼 button, `Ctrl+V` or drag and drop):
+
+| Checkbox | Effect |
+|---|---|
+| **No BG** | removes the background as soon as an image is added, with ComfyUI's BiRefNet model. The subject is cut out, then composited on white, because llama.cpp reads pictures as RGB and drops the alpha channel: without that, the transparent area would still carry the original background colours. |
+| **Shrink** | brings every image down to the budget given in megapixels (0.1 to 4, `0.8` by default). Changing the value shrinks the images already attached right away, and the reduction happens before the cut-out and before sending either way. |
+
+The cut-out runs locally, on the GPU, in the node's own server (`POST /tchat_bonsai/remove_background`):
+
+- it needs `birefnet.safetensors` in `ComfyUI/models/background_removal/` (downloadable from ComfyUI, ~444 MB); without that file the checkbox does nothing and the panel says so;
+- the model is loaded for the first cut-out and **unloaded right after**, so its VRAM is not held while the chat works: count about 15 s per image, model loading included;
+- the inference resolution follows the picture (short side, a multiple of 32, between 256 and 1024 px) instead of the model's fixed 1024², so a small image costs much less VRAM.
+
+This is the only moment the node touches ComfyUI's GPU. With a chat model already on the card (64k of context, say), `0.5 MP` in **Shrink** keeps a comfortable margin: plenty for a vision model to describe the picture.
 
 ## Audio and silence detection
 
@@ -195,6 +214,7 @@ The ⚙ button in the panel lets you change:
 | Temperature | `0.8` | model creativity |
 | Maximum tokens per answer | `8192` | longest answer allowed, from 256 to 32768 |
 | Server context | `65536` (64k) | 64k / 32k / 16k; applied the next time the server starts |
+| Keep the vision projector in system RAM | on | `--no-mmproj-offload`: frees 0.6 GiB of VRAM, but images run on the CPU; applied the next time the server starts |
 | Run the workflow automatically after the answer | on | queues the Run after streaming |
 | Automatic sending of the audio transcription after the microphone | on | sends the dictated text without a click |
 | Stop recording after 2 s of silence | off | stops the microphone on its own |
@@ -235,7 +255,7 @@ The server runs the tool-calling loop (3 rounds maximum, then a forced text answ
 ## How it works
 
 - `nodes.py`: the `TchatBonsaiPrompt` node (`STRING` output).
-- `tchat_bonsai_server.py`: `/tchat_bonsai/config`, `/tchat_bonsai/prompts` (named system prompts), `/tchat_bonsai/chat` (streaming proxy to the configured server), `/tchat_bonsai/transcribe` (local Whisper), `/tchat_bonsai/document` (PDF / DOCX / text extraction), `/tchat_bonsai/launch` (starting the configured `.bat`) and `/tchat_bonsai/unload` (model freeing) routes.
+- `tchat_bonsai_server.py`: `/tchat_bonsai/config`, `/tchat_bonsai/prompts` (named system prompts), `/tchat_bonsai/chat` (streaming proxy to the configured server), `/tchat_bonsai/transcribe` (local Whisper), `/tchat_bonsai/document` (PDF / DOCX / text extraction), `/tchat_bonsai/launch` (starting the configured `.bat`), `/tchat_bonsai/unload` (model freeing) and `/tchat_bonsai/remove_background` (BiRefNet cut-out of added images) routes.
 - `web/tchat_bonsai.js` and `web/tchat_bonsai.css`: chat panel, audio recording, level meter and silence detection, attachments, cumulative counter and workflow triggering.
 - The microphone is sent as 16 kHz mono WAV; the server converts the audio back to that format before transcribing.
 - The counter reads the server's `usage` field (`stream_options: {include_usage: true}`); without `usage`, an estimate is used.
@@ -251,6 +271,7 @@ The server runs the tool-calling loop (3 rounds maximum, then a forced text answ
 - Unloading only works when the server exposes it: a `llama-server` started with a single model (`-m`, no router mode) has no `/models/unload`; the panel reports it and says how to restart it.
 - Web search goes through Bing (DuckDuckGo fallback) without an API key: results vary with the availability of those engines.
 - Silence detection depends on the microphone and the room noise: tune it with the threshold.
+- The cut-out reloads BiRefNet for every image (~15 s per image): that is the price for not holding its VRAM between two pictures.
 
 ## Troubleshooting
 
@@ -263,6 +284,8 @@ The server runs the tool-calling loop (3 rounds maximum, then a forced text answ
 | Recording cuts in the middle of a sentence | raise the silence threshold |
 | The first recording is slow | the Whisper `small` model is downloading on first use |
 | PDF or DOCX refused | install `pypdf` and `python-docx` |
+| **No BG** does nothing | check that `ComfyUI/models/background_removal/birefnet.safetensors` exists: without it the checkbox has no effect |
+| VRAM peak during the cut-out | lower **Shrink** (0.5 MP): the inference resolution follows the picture |
 | Unloading fails (llama.cpp) | the server runs a single model: restart it without `-m`, with `--models-dir` or `--models-preset` |
 | The answer is cut off mid-sentence | raise **Maximum tokens per answer** in ⚙ |
 | Web search returns nothing | try again later: the queried engines are public and keyless |

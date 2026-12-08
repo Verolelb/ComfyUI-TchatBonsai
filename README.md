@@ -12,6 +12,7 @@ Un tchat façon Bonsai directement dans ComfyUI : il parle à n'importe quel ser
 - [Démarrage rapide](#démarrage-rapide)
 - [Serveur Bonsai](#serveur-bonsai)
 - [Le panneau](#le-panneau)
+- [Images : fond et taille](#images--fond-et-taille)
 - [Audio et détection de silence](#audio-et-détection-de-silence)
 - [Compteur de tokens](#compteur-de-tokens)
 - [Contexte et mémoire](#contexte-et-mémoire)
@@ -29,6 +30,7 @@ Un tchat façon Bonsai directement dans ComfyUI : il parle à n'importe quel ser
 - Interface en français ou en anglais, réglable dans ⚙ (langue du panneau et de la node).
 - Réponses en streaming, raisonnement repliable, choix du modèle dans le panneau.
 - Entrée vision : bouton 🖼, collage `Ctrl+V` ou glisser-déposer, jusqu'à 6 images par message, redimensionnées à 1280 px de côté maximum.
+- **Sans fond** et **Réduire**, sous la saisie : détourage des images jointes par le BiRefNet de ComfyUI avant l'envoi, et réduction à un budget en mégapixels (0,5 / 0,8 / 1…) pour alléger l'envoi et le pic de VRAM.
 - Documents : bouton ＋ pour joindre des **PDF**, **DOCX** ou fichiers texte (TXT, MD, CSV, JSON…), envoyés au modèle comme contexte.
 - Entrée audio : bouton 🎙, enregistrement du micro et transcription locale (faster-whisper), avec envoi automatique de la transcription.
 - Arrêt automatique de l'enregistrement après 2 secondes de silence, avec un **vumètre** du micro et un **seuil de silence réglable**.
@@ -105,7 +107,7 @@ Le bouton `↻` relit **tout** le dossier : chaque `.gguf` devient une section d
 
 ### Contexte et mémoire
 
-`llama-server` fige son contexte au démarrage : le réglage ⚙ **Contexte du serveur** (64k / 32k / 16k) est enregistré dans `tchat_bonsai/config.json`, passé au `.bat` par la variable d'environnement `TCHAT_BONSAI_CTX`, et appliqué au démarrage suivant (`▶`, ou ⏏ puis ▶ si le serveur tourne déjà). Lancé à la main, le `.bat` prend `65536`.
+`llama-server` fige son contexte au démarrage : le réglage ⚙ **Contexte du serveur** (64k / 32k / 16k) est enregistré dans `tchat_bonsai/config.json`, passé au `.bat` par la variable d'environnement `TCHAT_BONSAI_CTX`, et appliqué au démarrage suivant (`▶`, ou ⏏ puis ▶ si le serveur tourne déjà). Lancé à la main, le `.bat` prend `65536` et garde le projecteur vision en RAM système (`TCHAT_BONSAI_MMPROJ_OFFLOAD=1`).
 
 Mesures sur une RTX 5060 Ti 16 Go, cache KV en `q8_0`, avec les modèles Bonsai 27B (MTP) :
 
@@ -115,7 +117,7 @@ Mesures sur une RTX 5060 Ti 16 Go, cache KV en `q8_0`, avec les modèles Bonsai 
 | 32 768 (32k) | 1237 Mio | ~7,2 Gio | ~8,3 Gio |
 | 65 536 (64k) | 2325 Mio | ~8,2 Gio | ~9,3 Gio |
 
-Le lanceur est réglé pour cohabiter avec ComfyUI : `-ctk/-ctv q8_0` divise le cache KV par deux (c'est ce qui rend 64k possible), `--no-mmproj-offload` laisse le projecteur vision en RAM système — seule l'analyse d'images passe par le CPU, le texte garde sa vitesse — et `-ngl 99` garde le modèle entièrement sur le GPU. Sur une carte plus petite, choisis 16k ou 32k dans ⚙. Pour un modèle plus gros que ceux-ci, retire `-ngl 99` et ajoute `-fit on --fit-target 1664` : llama.cpp choisit lui-même le nombre de couches en GPU en gardant la marge libre.
+Le lanceur est réglé pour cohabiter avec ComfyUI : `-ctk/-ctv q8_0` divise le cache KV par deux (c'est ce qui rend 64k possible) et `-ngl 99` garde le modèle entièrement sur le GPU. Le projecteur vision (0,6 Gio) se règle dans ⚙, case **Garder le projecteur vision en RAM système** : cochée, `--no-mmproj-offload` le laisse en RAM système, les images sont alors analysées par le CPU — c'est plus lent au moment d'en envoyer une — mais les 0,6 Gio vont au contexte ; décochée, il retourne sur le GPU et les images redeviennent rapides, à réserver à 32k ou moins. Sur une carte plus petite, choisis 16k ou 32k dans ⚙. Pour un modèle plus gros que ceux-ci, retire `-ngl 99` et ajoute `-fit on --fit-target 1664` : llama.cpp choisit lui-même le nombre de couches en GPU en gardant la marge libre.
 
 ## Le panneau
 
@@ -136,6 +138,23 @@ Le lanceur est réglé pour cohabiter avec ComfyUI : `-ctk/-ctv q8_0` divise le 
 | `Envoyer` | envoie le message au modèle |
 
 Le raisonnement éventuel s'affiche dans un bloc repliable au-dessus de la réponse, et un bouton `Copier` accompagne chaque réponse. Sous chacun de tes propres messages, `✎ Éditer` recharge la demande dans la saisie — le message est retiré avec tout ce qui le suivait, à toi de corriger puis d'envoyer — et `↻ Renvoyer` rejoue la demande à l'identique, images et documents compris. Le bouton `⧉ Copier`, placé à côté de `✎ Éditer`, copie la demande entière — texte, images et documents — : recollée dans la saisie avec `Ctrl+V`, elle revient à l'identique ; collée dans un autre logiciel, elle donne le texte et le contenu des documents. Le bouton `🔁 Répéter` met la demande en boucle : dès qu'un run ComfyUI se termine, la demande repart dans le chat comme si tu venais de l'écrire, la réponse du modèle est envoyée aussitôt au workflow, et ainsi de suite ; `⏹ Arrêter`, un run en erreur, un run interrompu ou une réponse vide mettent fin à la répétition.
+
+## Images : fond et taille
+
+Deux cases, sous la barre de saisie, s'appliquent aux images ajoutées (bouton 🖼, `Ctrl+V` ou glisser-déposer) :
+
+| Case | Effet |
+|---|---|
+| **Sans fond** | retire le fond dès qu'une image est ajoutée, avec le modèle BiRefNet de ComfyUI. Le sujet est détouré puis composé sur blanc, car llama.cpp relit les images en RGB et ignore le canal alpha : sans cela, la zone transparente garderait les couleurs du fond d'origine. |
+| **Réduire** | ramène chaque image au budget indiqué en mégapixels (0,1 à 4, `0,8` par défaut). Modifier la valeur réduit aussitôt les images déjà jointes, et la réduction se fait de toute façon avant le détourage et avant l'envoi. |
+
+Le détourage tourne en local, sur le GPU, dans le serveur de la node (route `POST /tchat_bonsai/remove_background`) :
+
+- il demande le modèle `birefnet.safetensors` dans `ComfyUI/models/background_removal/` (téléchargeable depuis ComfyUI, ~444 Mo) ; sans ce fichier, la case n'a aucun effet et le panneau affiche un message ;
+- le modèle est chargé au premier détourage puis **déchargé juste après**, pour ne pas immobiliser sa VRAM pendant que le chat travaille : compte une quinzaine de secondes par image, chargement du modèle compris ;
+- la résolution d'inférence suit la taille de l'image (petit côté, multiple de 32, entre 256 et 1024 px) au lieu du 1024² fixe du modèle, donc une petite image coûte beaucoup moins de VRAM.
+
+C'est le seul moment où la node touche au GPU de ComfyUI. Quand un modèle de chat occupe déjà la carte (64k de contexte, par exemple), `0,5 MP` dans **Réduire** garde une marge confortable : largement assez pour qu'un modèle de vision décrive l'image.
 
 ## Audio et détection de silence
 
@@ -195,6 +214,7 @@ Le bouton ⚙ du panneau permet de modifier :
 | Température | `0.8` | créativité du modèle |
 | Tokens maximum par réponse | `8192` | longueur maximale d'une réponse, de 256 à 32768 |
 | Contexte du serveur | `65536` (64k) | 64k / 32k / 16k ; appliqué au prochain démarrage du serveur |
+| Garder le projecteur vision en RAM système | activé | `--no-mmproj-offload` : libère 0,6 Gio de VRAM, mais les images passent par le CPU ; appliqué au prochain démarrage du serveur |
 | Lancer automatiquement le workflow après la réponse | activé | enchaîne le Run après le streaming |
 | Envoi automatique de la transcription après le micro | activé | envoie le texte dicté sans clic |
 | Arrêter l'enregistrement après 2 s de silence | désactivé | coupe le micro tout seul |
@@ -235,7 +255,7 @@ Le serveur exécute la boucle d'appels d'outils (3 tours maximum, puis réponse 
 ## Fonctionnement
 
 - `nodes.py` : node `TchatBonsaiPrompt` (sortie `STRING`).
-- `tchat_bonsai_server.py` : routes `/tchat_bonsai/config`, `/tchat_bonsai/prompts` (prompts système nommés), `/tchat_bonsai/chat` (proxy streaming vers le serveur configuré), `/tchat_bonsai/transcribe` (Whisper local), `/tchat_bonsai/document` (lecture PDF / DOCX / texte), `/tchat_bonsai/launch` (démarrage du `.bat` réglé) et `/tchat_bonsai/unload` (libération du modèle).
+- `tchat_bonsai_server.py` : routes `/tchat_bonsai/config`, `/tchat_bonsai/prompts` (prompts système nommés), `/tchat_bonsai/chat` (proxy streaming vers le serveur configuré), `/tchat_bonsai/transcribe` (Whisper local), `/tchat_bonsai/document` (lecture PDF / DOCX / texte), `/tchat_bonsai/launch` (démarrage du `.bat` réglé), `/tchat_bonsai/unload` (libération du modèle) et `/tchat_bonsai/remove_background` (détourage BiRefNet des images jointes).
 - `web/tchat_bonsai.js` et `web/tchat_bonsai.css` : panneau de chat, enregistrement audio, vumètre et détection de silence, pièces jointes, compteur cumulatif et déclenchement du workflow.
 - Le micro est envoyé en WAV mono 16 kHz ; le serveur ramène l'audio à ce format avant la transcription.
 - Le compteur lit le champ `usage` du serveur (`stream_options: {include_usage: true}`) ; sans `usage`, une estimation est utilisée.
@@ -251,6 +271,7 @@ Le serveur exécute la boucle d'appels d'outils (3 tours maximum, puis réponse 
 - Le déchargement n'est possible que si le serveur l'expose : un `llama-server` lancé avec un modèle unique (`-m`, sans mode routeur) ne propose pas `/models/unload` ; le panneau le signale et indique comment le relancer.
 - La recherche web passe par Bing (repli DuckDuckGo), sans clé d'API : les résultats varient selon la disponibilité des moteurs.
 - La détection de silence dépend du micro et du bruit ambiant : elle se règle au cas par cas avec le seuil.
+- Le détourage recharge BiRefNet à chaque image (~15 s par image) : c'est le prix pour ne pas garder sa VRAM entre deux images.
 
 ## Dépannage
 
@@ -263,6 +284,8 @@ Le serveur exécute la boucle d'appels d'outils (3 tours maximum, puis réponse 
 | L'enregistrement coupe pendant la phrase | monte le seuil de silence |
 | Le premier enregistrement est long | le modèle Whisper `small` se télécharge à la première utilisation |
 | PDF ou DOCX refusé | installe `pypdf` et `python-docx` |
+| « Sans fond » ne change rien | vérifie que `ComfyUI/models/background_removal/birefnet.safetensors` existe : sans ce fichier, la case n'a aucun effet |
+| Pic de VRAM pendant le détourage | baisse **Réduire** (0,5 MP) : la résolution d'inférence suit la taille de l'image |
 | Déchargement impossible (llama.cpp) | le serveur tourne avec un seul modèle : relance-le sans `-m`, avec `--models-dir` ou `--models-preset` |
 | La réponse est coupée en plein milieu | augmente **Tokens maximum par réponse** dans ⚙ |
 | Recherche web sans résultat | réessaie plus tard : les moteurs interrogés sont publics et sans clé |

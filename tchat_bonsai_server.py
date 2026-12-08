@@ -4,6 +4,8 @@ import html
 import io
 import ipaddress
 import json
+import logging
+import math
 import os
 import re
 import subprocess
@@ -35,6 +37,7 @@ LEGACY_SYSTEM_PROMPT = (
 )
 
 _NODE_DIR = os.path.dirname(os.path.abspath(__file__))
+log = logging.getLogger("tchat_bonsai")
 
 
 def _default_launch_script():
@@ -57,6 +60,7 @@ CONFIG_DEFAULTS = {
     "temperature": 0.8,
     "max_tokens": 8192,
     "ctx_size": 65536,
+    "mmproj_offload": True,
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
     "transcribe_model": "small",
     "transcribe_language": "fr",
@@ -101,6 +105,8 @@ def load_config():
             if key in saved:
                 config[key] = saved[key]
     config["ctx_size"] = _nearest_ctx(config.get("ctx_size"))
+    # Older config.json files have no key here: keep the projector in system RAM.
+    config["mmproj_offload"] = config.get("mmproj_offload") is not False
     if str(config["system_prompt"]).strip() == LEGACY_SYSTEM_PROMPT.strip():
         config["system_prompt"] = DEFAULT_SYSTEM_PROMPT
     return config
@@ -194,6 +200,14 @@ _UI_TEXT = {
         "document_too_large": "Document trop lourd (20 Mo maximum).",
         "document_unsupported": "Format de document non pris en charge (PDF, DOCX ou texte attendu).",
         "document_failed": "Lecture du document impossible : {error}",
+        "image_invalid": "Image invalide.",
+        "image_empty": "Image vide.",
+        "image_too_large": "Image trop lourde (20 Mo maximum).",
+        "remove_bg_unavailable": (
+            "Suppression du fond indisponible : le modèle BiRefNet n'est pas installé "
+            "(ComfyUI/models/background_removal/birefnet.safetensors)."
+        ),
+        "remove_bg_failed": "Suppression du fond impossible : {error}",
         "unload_no_model": "Aucun modèle chargé à décharger.",
         "unload_unsupported": (
             "Ce serveur ne sait pas décharger un modèle "
@@ -232,6 +246,14 @@ _UI_TEXT = {
         "document_too_large": "Document too large (20 MB maximum).",
         "document_unsupported": "Unsupported document format (PDF, DOCX or text expected).",
         "document_failed": "Could not read the document: {error}",
+        "image_invalid": "Invalid image.",
+        "image_empty": "Empty image.",
+        "image_too_large": "Image too large (20 MB maximum).",
+        "remove_bg_unavailable": (
+            "Background removal unavailable: the BiRefNet model is not installed "
+            "(ComfyUI/models/background_removal/birefnet.safetensors)."
+        ),
+        "remove_bg_failed": "Could not remove the background: {error}",
         "unload_no_model": "No loaded model to unload.",
         "unload_unsupported": (
             "This server cannot unload a model "
@@ -911,6 +933,8 @@ def _start_process(path, config):
     # reaches llama-server without editing the .bat.
     env = dict(os.environ)
     env["TCHAT_BONSAI_CTX"] = str(_nearest_ctx(config.get("ctx_size")))
+    # Same for the vision projector: 1 keeps it in system RAM, 0 puts it on the GPU.
+    env["TCHAT_BONSAI_MMPROJ_OFFLOAD"] = "0" if config.get("mmproj_offload") is False else "1"
     try:
         process = subprocess.Popen(
             [path], cwd=os.path.dirname(path) or None, env=env, creationflags=flags, close_fds=True
@@ -1211,3 +1235,181 @@ async def tchat_bonsai_document(request):
     if truncated:
         text = text[:_MAX_DOCUMENT_CHARS]
     return web.json_response({"name": name, "text": text, "truncated": truncated})
+
+
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_BG_REMOVAL_MODEL_NAME = "birefnet.safetensors"
+_BG_REMOVAL_MAX_SIDE = 1280
+_BG_REMOVAL_INFERENCE_SIZE = 1024
+_BG_REMOVAL_MIN_INFERENCE = 256
+_BG_REMOVAL_MODELS = {}
+_BG_REMOVAL_LOCK = threading.Lock()
+
+
+class _BackgroundRemovalUnavailable(RuntimeError):
+    pass
+
+
+def _load_bg_removal_model():
+    """Load ComfyUI's BiRefNet model once and reuse it."""
+    with _BG_REMOVAL_LOCK:
+        model = _BG_REMOVAL_MODELS.get("model")
+        if model is not None:
+            return model
+        try:
+            from comfy.bg_removal_model import load as load_background_removal
+        except ImportError as exc:
+            raise _BackgroundRemovalUnavailable(str(exc)) from exc
+        try:
+            files = list(folder_paths.get_filename_list("background_removal"))
+        except Exception:  # noqa: BLE001 - older ComfyUI has no such folder
+            files = []
+        name = (
+            _BG_REMOVAL_MODEL_NAME
+            if _BG_REMOVAL_MODEL_NAME in files
+            else (files[0] if files else "")
+        )
+        path = folder_paths.get_full_path("background_removal", name) if name else None
+        if not path:
+            raise _BackgroundRemovalUnavailable("no background removal model")
+        model = load_background_removal(path)
+        if model is None:
+            raise _BackgroundRemovalUnavailable("invalid background removal model")
+        _BG_REMOVAL_MODELS["model"] = model
+        return model
+
+
+def _bg_removal_inference_size(height, width):
+    """Pick the square size the mask is decoded at.
+
+    BiRefNet always works on a square canvas (1024 for the released checkpoint) and its
+    decoder activations grow with the square of that size: feeding 1024² costs several
+    gigabytes of VRAM even for a small photo. Using the picture's short side (a multiple
+    of 32, never above 1024) keeps the peak proportional to the image instead.
+    """
+    side = int(min(height, width) // 32) * 32
+    return max(
+        _BG_REMOVAL_MIN_INFERENCE, min(_BG_REMOVAL_INFERENCE_SIZE, side)
+    )
+
+
+def _remove_background_blocking(raw, megapixels=0.0):
+    from PIL import Image
+    import torch
+
+    image = Image.open(io.BytesIO(raw))
+    if image.mode in ("RGBA", "LA", "P"):
+        image = image.convert("RGBA")
+        flat = Image.new("RGB", image.size, (255, 255, 255))
+        flat.paste(image, mask=image.getchannel("A"))
+        image = flat
+    else:
+        image = image.convert("RGB")
+    # A smaller picture means a much smaller VRAM peak: the mask is decoded at the
+    # input resolution, so the megapixel budget asked for by the panel is honoured here.
+    if megapixels and megapixels > 0:
+        budget = megapixels * 1_000_000
+        area = max(1, image.width * image.height)
+        if area > budget:
+            scale = math.sqrt(budget / area)
+            image = image.resize(
+                (
+                    max(1, round(image.width * scale)),
+                    max(1, round(image.height * scale)),
+                ),
+                Image.LANCZOS,
+            )
+    if max(image.size) > _BG_REMOVAL_MAX_SIDE:
+        image.thumbnail((_BG_REMOVAL_MAX_SIDE, _BG_REMOVAL_MAX_SIDE), Image.LANCZOS)
+
+    pixels = np.asarray(image, dtype=np.float32) / 255.0
+    model = _load_bg_removal_model()
+    # RemoveBackground returns a foreground mask (1 = sujet), so it is the alpha
+    # channel itself: the workflow's InvertMask is cancelled by JoinImageWithAlpha.
+    # inference_mode avoids keeping the decoder activations for a backward pass that
+    # never happens, and the reduced square size keeps the VRAM peak down.
+    with torch.inference_mode():
+        mask = model.encode_image(
+            torch.from_numpy(pixels)[None, ...],
+            image_size=_bg_removal_inference_size(*pixels.shape[:2]),
+        )
+        alpha = mask[0].detach().float().clamp(0.0, 1.0).cpu().numpy()
+
+    # llama.cpp decodes pictures to RGB and drops the alpha channel: composite the cut-out on
+    # white, otherwise the transparent area still stores the original colours and the model
+    # reads the original background. The alpha channel is kept as well.
+    rgb = pixels * alpha[..., None] + (1.0 - alpha[..., None])
+
+    buffer = io.BytesIO()
+    rgba = (np.dstack((rgb, alpha)) * 255.0 + 0.5).astype(np.uint8)
+    Image.fromarray(rgba, "RGBA").save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _unload_bg_removal_model():
+    """Drop the BiRefNet instance right after one picture was cut out, freeing its VRAM."""
+    with _BG_REMOVAL_LOCK:
+        model = _BG_REMOVAL_MODELS.pop("model", None)
+    if model is None:
+        return
+    patcher = getattr(model, "patcher", None)
+    try:
+        import comfy.model_management as mm
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        return
+    try:
+        keep = [loaded for loaded in mm.current_loaded_models if loaded.model is not patcher]
+        mm.free_memory(1e30, mm.get_torch_device(), keep)
+    except Exception:  # noqa: BLE001 - fall back to a plain CPU offload
+        try:
+            patcher.model.to(patcher.offload_device)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        mm.soft_empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@routes.post("/tchat_bonsai/remove_background")
+async def tchat_bonsai_remove_background(request):
+    payload = await request.json()
+    log.info("[Tchat Bonsai] détourage demandé")
+    config = load_config()
+    encoded = str(payload.get("data") or "")
+    try:
+        raw = base64.b64decode(encoded.split(",", 1)[-1], validate=False)
+    except ValueError:
+        return web.json_response({"error": _ui_text("image_invalid", config)}, status=400)
+    if not raw:
+        return web.json_response({"error": _ui_text("image_empty", config)}, status=400)
+    if len(raw) > _MAX_IMAGE_BYTES:
+        return web.json_response({"error": _ui_text("image_too_large", config)}, status=413)
+
+    try:
+        megapixels = float(payload.get("megapixels") or 0)
+    except (TypeError, ValueError):
+        megapixels = 0.0
+    megapixels = max(0.0, min(8.0, megapixels))
+
+    loop = asyncio.get_running_loop()
+    try:
+        data = await loop.run_in_executor(
+            None, _remove_background_blocking, raw, megapixels
+        )
+    except _BackgroundRemovalUnavailable as exc:
+        log.warning("[Tchat Bonsai] détourage indisponible : %s", exc)
+        return web.json_response(
+            {"error": _ui_text("remove_bg_unavailable", config)}, status=501
+        )
+    except Exception as exc:  # noqa: BLE001 - model errors must reach the panel
+        log.warning("[Tchat Bonsai] détourage impossible : %s", exc, exc_info=True)
+        return web.json_response(
+            {"error": _ui_text("remove_bg_failed", config, error=str(exc))}, status=500
+        )
+    try:
+        await loop.run_in_executor(None, _unload_bg_removal_model)
+    except Exception:  # noqa: BLE001 - the picture is already cut out
+        pass
+    log.info("[Tchat Bonsai] fond détaché, modèle BiRefNet déchargé")
+    return web.json_response({"image": "data:image/png;base64," + data})
